@@ -37,6 +37,13 @@ pub struct TopTrack {
 }
 
 #[derive(Debug, Serialize)]
+pub struct TopAlbum {
+    pub artist: String,
+    pub album: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Serialize)]
 pub struct ErrorResponse {
     pub error: String,
 }
@@ -146,6 +153,42 @@ pub async fn top_tracks(
     })?;
 
     Ok(Json(tracks))
+}
+
+pub async fn top_albums(
+    headers: axum::http::HeaderMap,
+    State(pool): State<PgPool>,
+    Query(query): Query<TopQuery>,
+) -> Result<Json<Vec<TopAlbum>>, (StatusCode, Json<ErrorResponse>)> {
+    let user = AuthUser::from_headers(&pool, &headers).await
+        .map_err(|status| (status, Json(ErrorResponse { error: "Unauthorized".to_string() })))?;
+    let limit = query.limit.unwrap_or(10).min(100);
+
+    let albums = sqlx::query_as!(
+        TopAlbum,
+        r#"
+        SELECT artist as "artist!", album as "album!", COUNT(*) as "count!: i64"
+        FROM scrobs
+        WHERE user_id = $1 AND album IS NOT NULL
+        GROUP BY artist, album
+        ORDER BY COUNT(*) DESC
+        LIMIT $2
+        "#,
+        user.id,
+        limit
+    )
+    .fetch_all(&pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorResponse {
+                error: format!("Database error: {}", e),
+            }),
+        )
+    })?;
+
+    Ok(Json(albums))
 }
 
 // Public user profile endpoints
@@ -354,4 +397,73 @@ pub async fn user_top_tracks(
     })?;
 
     Ok(Json(tracks))
+}
+
+pub async fn user_top_albums(
+    Path(username): Path<String>,
+    State(pool): State<PgPool>,
+    Query(query): Query<TopQuery>,
+) -> Result<Json<Vec<TopAlbum>>, (StatusCode, Json<ErrorResponse>)> {
+    // Look up user by username
+    let user = sqlx::query_as!(
+        User,
+        "SELECT * FROM users WHERE username = $1",
+        username
+    )
+    .fetch_optional(&pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorResponse {
+                error: format!("Database error: {}", e),
+            }),
+        )
+    })?
+    .ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(ErrorResponse {
+                error: "User not found".to_string(),
+            }),
+        )
+    })?;
+
+    // Check if profile is private
+    if user.is_private {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(ErrorResponse {
+                error: "This user's profile is private".to_string(),
+            }),
+        ));
+    }
+
+    let limit = query.limit.unwrap_or(10).min(100);
+
+    let albums = sqlx::query_as!(
+        TopAlbum,
+        r#"
+        SELECT artist as "artist!", album as "album!", COUNT(*) as "count!: i64"
+        FROM scrobs
+        WHERE user_id = $1 AND album IS NOT NULL
+        GROUP BY artist, album
+        ORDER BY COUNT(*) DESC
+        LIMIT $2
+        "#,
+        user.id,
+        limit
+    )
+    .fetch_all(&pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorResponse {
+                error: format!("Database error: {}", e),
+            }),
+        )
+    })?;
+
+    Ok(Json(albums))
 }
