@@ -9,3 +9,8 @@ pub use auth::*;
 pub use scrobble::*;
 pub use settings::*;
 pub use stats::*;
+
+pub mod report;
+pub use report::listening_report;
+
+pub mod report_shares;

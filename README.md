@@ -255,3 +255,121 @@ client.scrobble(&scrobbles).await?;
 ## License
 
 MIT OR Apache-2.0
+
+### Listening reports
+
+`GET /report?start=2026-01-01&end=2026-11-26` requires the usual Bearer
+token and reports only the authenticated user's listening history. There is
+no public report route. Both dates are inclusive UTC calendar dates in
+`YYYY-MM-DD` format. Reversed, invalid, and ranges over 3660 days are rejected.
+Future-dated plays are excluded using the response's `generated_at` timestamp.
+
+The version 1 JSON response contains `schema_version`, `start`, `end`,
+`timezone` (`UTC`), `generated_at` (Unix seconds), and:
+
+- `totals`: `plays`, `artists`, `tracks`, `albums`, `active_days`,
+  `recorded_seconds`, and `plays_with_duration`.
+- `top_artists`: up to ten `{name, count}` entries.
+- `top_tracks`: up to ten `{artist, track, count}` entries.
+- `top_albums`: up to ten `{artist, album, count}` entries.
+- `activity`: chronological `{date, count}` entries for every selected day,
+  including days with zero plays.
+
+Names are matched exactly; tracks and albums are identified together with
+their artist. Blank or missing albums are excluded from album statistics.
+Rankings sort by play count, with byte-order names breaking ties. Positive
+submitted durations contribute to recorded time; unknown, zero, and negative
+durations do not. This is not a measurement of actual time spent listening.
+All aggregates use one database snapshot and the existing user/time index.
+The query accepts arbitrary date ranges independently of the UI's annual
+rewind presentation.
+
+Report date validation tests run with `cargo test`. The PostgreSQL test uses
+an isolated temporary table and can be run against a disposable database:
+
+```sh
+SCROB_TEST_DATABASE_URL=postgres://localhost/scrob_test \
+  cargo test postgres_report -- --ignored
+```
+
+Existing SQLx macros require a matching query cache or a `DATABASE_URL` for
+compilation, including any local migrations in progress.
+
+Report highlights also include:
+
+- `artist_days`: up to ten `{name, days, plays}` entries, ordered by distinct
+  UTC listening days, then plays, then byte-order artist name. Repeat plays
+  on the same day count once toward `days`.
+- `longest_streak`: `{days, start, end}` for consecutive UTC days with at
+  least one play, or `null` for an empty report.
+- `busiest_day`: `{date, count}` for the day with the most plays, or `null`.
+
+Streaks are clipped to the requested dates. Ties for longest streak or busiest
+day select the earliest occurrence. All highlights reuse the same filtered
+snapshot as the existing totals; no extra request or background job is needed.
+
+### Listening stories
+
+The report also returns five nullable story objects and `monthly_eras`:
+
+- `comeback`: `{artist, gap_days, previous_date, return_date}`. The largest
+  gap of at least 30 UTC calendar days before a return inside the report,
+  with at least three recorded plays before that return. Earlier listening
+  can predate the report. Ties choose the earliest return, then artist name.
+- `one_day_obsession`: `{artist, date, plays}`. Most plays of one artist in
+  one day, minimum two; ties choose the earliest day, then artist name.
+- `new_regular`: `{artist, days, plays, first_date}`. No recorded plays before
+  the report, and listens on at least two report days. Ranked by days, then
+  plays, then artist name. This means first recorded here, not first-ever heard.
+- `deep_dive`: `{artist, tracks, plays}`. Most distinct track names for one
+  artist, minimum two; ties use plays, then artist name.
+- `artist_streak`: `{artist, days, start, end}`. Longest run of consecutive
+  listening days for one artist, minimum two. Ties choose earliest start,
+  then artist name. Streaks do not extend beyond the report range.
+- `monthly_eras`: chronological `{month, artist, plays}` entries. Each month
+  gets its most-played artist; tied counts use artist name. Quiet months
+  have `artist: null` and zero plays. Partial months use only selected dates.
+
+Artist-name tie breakers use PostgreSQL's C collation. Comeback gaps are date
+differences (not the count of intervening silent days). All history lookups
+stay within the authenticated account and use the same statement snapshot.
+Only relevant artists' pre-range history is aggregated; it does not contribute
+to period totals. No background processing or additional client request is
+required. Stories without qualifying data are `null`; clients should hide them.
+
+### Public Scrobservations snapshots
+
+Migration `004_rewind_shares.sql` adds one opt-in snapshot per account/year.
+Sharing is independent of profile privacy and disabled by default. Endpoints:
+
+- `GET /rewind-shares/year/{year}` (Bearer auth): current sharing status.
+- `PUT /rewind-shares/year/{year}` (Bearer auth): publish/replace a snapshot;
+  body is the typed JSON from `/report`. Requires schema v1, UTC, January 1
+  through a valid date in the specified year. Returns enabled/token/updated_at.
+- `DELETE /rewind-shares/year/{year}` (Bearer auth): revoke and delete snapshot.
+- `GET /rewind-shares/public/{token}` (no auth): saved report or 404.
+
+Publishing serializes only declared report fields; extra fields are discarded.
+Snapshots are user-published content, not verified attestations of listening.
+Axum's default JSON body limit applies. Public responses contain report fields,
+not user IDs, account tokens, usernames, or raw scrobbles. Text is escaped by
+Svelte. Tokens contain 32 OS-random bytes. Refresh keeps the token; revoking then
+re-enabling replaces it. Account deletion cascades to snapshots.
+
+Public reads perform only an indexed snapshot lookup. There is no worker,
+background aggregation, polling, or model call. The UI's explicit refresh action
+requests `/report` once and publishes the result. Private report visits still
+calculate on demand. Sharing responses (including errors) use `no-store` and
+`X-Robots-Tag: noindex, nofollow, noarchive`; proxies must not override these.
+Treat URLs as bearer secrets and avoid logging them at the proxy. Revocation
+prevents subsequent reads, not copies already downloaded.
+
+Regression tests include snapshot validation, account isolation, authentication,
+refresh stability, revocation, token rotation, account deletion, and public reads
+without a usable scrobbles table. Run against a disposable migrated Postgres DB:
+
+```sh
+SQLX_OFFLINE=true SCROB_TEST_DATABASE_URL="$TEST_DATABASE_URL" cargo test --locked -- --include-ignored
+```
+
+The tests use connection-local temporary tables and do not change real accounts.
