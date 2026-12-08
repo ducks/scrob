@@ -12,6 +12,7 @@ pub struct NowPlayingRequest {
     pub album_artist: Option<String>,
     pub duration: Option<u64>,
     pub track_number: Option<u32>,
+    pub player: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -23,6 +24,7 @@ pub struct ScrobbleRequest {
     pub album_artist: Option<String>,
     pub duration: Option<u64>,
     pub track_number: Option<u32>,
+    pub player: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -75,8 +77,8 @@ pub async fn scrobble(
 
         let result = sqlx::query!(
             r#"
-            INSERT INTO scrobs (user_id, artist, track, album, duration, timestamp, created_at)
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            INSERT INTO scrobs (user_id, artist, track, album, duration, player, timestamp, created_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
             RETURNING id
             "#,
             user.id,
@@ -84,6 +86,7 @@ pub async fn scrobble(
             scrob.track,
             scrob.album,
             duration,
+            scrob.player,
             timestamp,
             now
         )

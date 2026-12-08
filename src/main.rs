@@ -46,6 +46,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/now", post(routes::now_playing))
         .route("/scrob", post(routes::scrobble))
         // Stats
+        .route("/report", get(routes::listening_report))
+        .nest("/rewind-shares", routes::report_shares::router())
         .route("/recent", get(routes::recent_scrobbles))
         .route("/top/artists", get(routes::top_artists))
         .route("/top/tracks", get(routes::top_tracks))

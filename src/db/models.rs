@@ -29,6 +29,7 @@ pub struct Scrob {
   pub track: String,
   pub album: Option<String>,
   pub duration: Option<i64>,
+  pub player: Option<String>,
   pub timestamp: i64,
   pub created_at: i64,
 }
